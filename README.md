@@ -90,3 +90,11 @@ The complete user interface is written in Albanian. Code identifiers and documen
 
 ## Current status
 AtlasPlan is an educational hackathon prototype. It is intended for demonstration and continued development, not production use with sensitive student data.
+
+## Account management
+
+Run `backend/sql/account_profiles.sql` in the Supabase SQL Editor before restarting the backend. If existing usernames or emails differ only by case or surrounding whitespace, resolve those duplicates before running the migration.
+
+Set `APP_LOGIN_URL` in `backend/.env` to the public frontend login URL. Admin-created teacher and parent accounts receive a welcome email with the supplied temporary password. The admin sees a delivery warning if SMTP fails after the account is saved.
+
+All three roles can update their credentials under **Cilësimet** using their current password. AtlasPlan authenticates against the password hashes in Supabase `profiles`. Account sessions are held in backend memory and expire after eight hours or on backend restart.

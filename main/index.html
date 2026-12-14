@@ -23,13 +23,13 @@
           <button class="role-choice role-admin" type="button" data-login-role="admin"><span class="role-figure" aria-hidden="true">🧑‍💻</span><strong>Admin</strong><small>Menaxhoni profilet dhe lidhjet</small></button>
         </div>
       </section>
-      <form class="role-login-card hidden" id="roleLoginForm" action="" novalidate>
+      <form class="role-login-card hidden" id="roleLoginForm" action="" autocomplete="off" novalidate>
         <button class="text-button" id="backToRoles" type="button">← Kthehu te rolet</button>
         <p class="eyebrow">Hyrje e sigurt</p>
         <h1 id="roleLoginTitle">Hyr në AtlasPlan</h1>
         <input id="selectedRole" name="role" type="hidden" />
-        <label class="field"><span>Username</span><input id="loginUsername" name="username" type="text" required autocomplete="username" /></label>
-        <label class="field"><span>Fjalëkalimi</span><input id="loginPassword" name="password" type="password" required autocomplete="current-password" /></label>
+        <label class="field"><span>Username ose email</span><input id="loginUsername" name="username" type="text" required autocomplete="off" /></label>
+        <label class="field"><span>Fjalëkalimi</span><input id="loginPassword" name="password" type="password" required autocomplete="off" /></label>
         <p class="api-key-error hidden" id="loginError" role="alert">Username ose fjalëkalimi nuk është i saktë.</p>
         <div class="role-login-actions">
           <button class="primary-button" type="submit">Hyr</button>
@@ -74,6 +74,7 @@
         error.classList.add("hidden");
       };
       document.querySelectorAll("[data-login-role]").forEach((button) => button.addEventListener("click", () => {
+        form.reset();
         selectedRole.value = button.dataset.loginRole;
         document.getElementById("roleLoginTitle").textContent = `Hyr si ${titles[selectedRole.value]}`;
         welcome.classList.add("hidden");
@@ -91,6 +92,6 @@
   </script>
   <script src="js/fallbackData.js?v=2"></script>
   <script src="js/reliability.js?v=3"></script>
-  <script type="module" src="js/app.js?v=73"></script>
+  <script type="module" src="js/app.js?v=75"></script>
   </body>
 </html>

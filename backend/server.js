@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const supabase = require('./config/supabase');
+const { sendWelcomeEmail } = require('./welcome-email');
 
 // DEBUG: Check if key is loaded
 console.log("Key check:", process.env.OPENAI_API_KEY ? "Key loaded successfully! ✅" : "NO KEY FOUND ❌");
@@ -206,8 +207,6 @@ const APP_STATE_RESOURCE_TYPE = 'system_app_state';
 const APP_STATE_SEARCH_SLUG = 'system:atlas-app-state-v1';
 const CALENDAR_RESOURCE_TYPE = 'system_calendar_events';
 const CALENDAR_SEARCH_SLUG = 'system:atlas-calendar-events-v1';
-const ROLE_DATA_RESOURCE_TYPE = 'system_accounts';
-const ROLE_DATA_SEARCH_SLUG = 'system:atlas-role-data-v1';
 const ROLE_TYPE_TO_BUCKET = Object.freeze({ teacher: 'teachers', parent: 'parents', admin: 'admins' });
 const BUCKET_TO_ROLE_TYPE = Object.freeze({ teachers: 'teacher', parents: 'parent', admins: 'admin' });
 const DEFAULT_ROLE_ACCOUNTS = Object.freeze({
@@ -259,27 +258,16 @@ function roleFromBucket(bucket) {
   return BUCKET_TO_ROLE_TYPE[String(bucket || '').trim()] || '';
 }
 
-function usernameForPublicAccountId(role, accountId) {
-  const normalizedRole = String(role || '').trim().toLocaleLowerCase('sq-AL');
-  const normalizedAccountId = String(accountId || '').trim().toLocaleLowerCase('sq-AL');
-  const pairs = Object.entries(DEMO_ACCOUNT_PUBLIC_IDS[normalizedRole] || {});
-  const match = pairs.find(([, publicId]) => publicId === normalizedAccountId);
-  return match ? match[0] : normalizedAccountId;
-}
-
-function buildProfileRow(account, fallbackBucket, fallbackIndex = 0) {
-  const normalized = normalizeStoredAccount(account, fallbackBucket, fallbackIndex);
-  if (!normalized) return null;
-  const role = roleFromBucket(fallbackBucket);
-  const publicId = String(normalized.id || '').trim() || publicAccountIdForRoleUsername(role, normalized.username);
+function buildProfileRow(account, role) {
   return {
-    id: stableUuid('profile', publicId),
-    full_name: normalized.name,
+    id: stableUuid('profile', account.id),
+    public_id: account.id,
+    full_name: account.name,
     role,
-    username: normalized.username,
-    password_hash: normalized.passwordHash,
-    email: normalized.email,
-    created_at: normalized.createdAt
+    username: account.username,
+    password_hash: account.passwordHash,
+    email: account.email,
+    created_at: account.createdAt
   };
 }
 
@@ -287,7 +275,7 @@ function toPublicAccountFromProfile(profile = {}) {
   const role = String(profile.role || '').trim().toLocaleLowerCase('sq-AL');
   const username = String(profile.username || '').trim().toLocaleLowerCase('sq-AL');
   return {
-    id: publicAccountIdForRoleUsername(role, username),
+    id: profile.public_id || publicAccountIdForRoleUsername(role, username),
     name: String(profile.full_name || profile.name || 'Përdorues').trim(),
     username,
     email: String(profile.email || '').trim(),
@@ -295,23 +283,12 @@ function toPublicAccountFromProfile(profile = {}) {
   };
 }
 
-async function ensureDefaultProfilesSeeded() {
-  if (!supabase) return false;
-  try {
-    const rows = Object.entries(DEFAULT_ROLE_ACCOUNTS)
-      .flatMap(([bucket, accounts]) => accounts.map((account, index) => buildProfileRow(account, bucket, index)))
-      .filter(Boolean);
-    if (!rows.length) return true;
-    const { error } = await supabase.from('profiles').upsert(rows, { onConflict: 'username' });
-    if (error) {
-      console.warn('Supabase default profile seed skipped:', error.message);
-      return false;
-    }
-    return true;
-  } catch (error) {
-    console.warn('Supabase default profile seed failed:', error.message);
-    return false;
-  }
+
+function hasStructuredAppStateData(state = {}) {
+  const arrayKeys = ['students', 'teachingMaterials'];
+  const objectKeys = ['progressByStudent', 'reportsByStudent', 'scheduleByStudent'];
+  return arrayKeys.some((key) => Array.isArray(state[key]) && state[key].length)
+    || objectKeys.some((key) => state[key] && typeof state[key] === 'object' && Object.keys(state[key]).length);
 }
 
 async function deleteAllRows(tableName) {
@@ -327,13 +304,6 @@ async function deleteAllRows(tableName) {
     console.warn(`Delete all from ${tableName} failed:`, error.message);
     return false;
   }
-}
-
-function hasStructuredAppStateData(state = {}) {
-  const arrayKeys = ['students', 'teachingMaterials'];
-  const objectKeys = ['progressByStudent', 'reportsByStudent', 'scheduleByStudent'];
-  return arrayKeys.some((key) => Array.isArray(state[key]) && state[key].length)
-    || objectKeys.some((key) => state[key] && typeof state[key] === 'object' && Object.keys(state[key]).length);
 }
 
 function readAppStateLocal() {
@@ -536,103 +506,69 @@ function buildDefaultRoleDataStore() {
   ]));
 }
 
-function normalizeRoleDataStore(input = {}) {
-  return Object.fromEntries(Object.keys(DEFAULT_ROLE_ACCOUNTS).map((bucket) => {
-    const defaults = DEFAULT_ROLE_ACCOUNTS[bucket].map((account, index) => normalizeStoredAccount(account, bucket, index)).filter(Boolean);
-    const defaultIds = new Set(defaults.map((account) => account.id));
-    const extras = (Array.isArray(input[bucket]) ? input[bucket] : [])
-      .filter((account) => account && !defaultIds.has(String(account.id || '')))
-      .map((account, index) => normalizeStoredAccount(account, bucket, index + defaults.length))
-      .filter(Boolean);
-    return [bucket, [...defaults, ...extras]];
-  }));
+function toPublicAccount({ passwordHash, dbId, ...account }) {
+  return account;
 }
 
-function toPublicRoleData(roleData = {}) {
-  return Object.fromEntries(Object.keys(DEFAULT_ROLE_ACCOUNTS).map((bucket) => [
-    bucket,
-    (Array.isArray(roleData[bucket]) ? roleData[bucket] : []).map(({ passwordHash, ...account }) => account)
+function toPublicRoleData(roleData) {
+  return Object.fromEntries(Object.entries(roleData).map(([bucket, accounts]) => [
+    bucket, accounts.map(toPublicAccount)
   ]));
 }
 
-async function readRoleDataFromSupabase() {
-  if (!supabase) return null;
-  try {
-    await ensureDefaultProfilesSeeded();
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('id, full_name, role, username, email, password_hash, created_at')
-      .order('created_at', { ascending: true });
-    if (error) {
-      console.warn('Supabase account read skipped:', error.message);
-      return null;
-    }
-    if (!Array.isArray(data)) return null;
-    const validProfiles = data.filter((profile) =>
-      String(profile?.role || '').trim()
-      && String(profile?.username || '').trim()
-      && String(profile?.password_hash || '').trim()
-    );
-    if (!validProfiles.length) {
-      return normalizeRoleDataStore(buildDefaultRoleDataStore());
-    }
-    return normalizeRoleDataStore(Object.values(ROLE_TYPE_TO_BUCKET).reduce((accumulator, bucket) => {
-      accumulator[bucket] = validProfiles
-        .filter((profile) => ROLE_TYPE_TO_BUCKET[String(profile.role || '').trim().toLocaleLowerCase('sq-AL')] === bucket)
-        .map((profile) => {
-          const publicAccount = toPublicAccountFromProfile(profile);
-          return {
-            ...publicAccount,
-            passwordHash: String(profile.password_hash || '').trim()
-          };
-        });
-      return accumulator;
-    }, {}));
-  } catch (error) {
-    console.warn('Supabase account read failed:', error.message);
-    return null;
-  }
+const localAccountsFile = path.join(__dirname, 'data', 'accounts.json');
+
+function initialRoleData() {
+  const legacy = readAppStateLocal().roleData || {};
+  return Object.fromEntries(Object.entries(buildDefaultRoleDataStore()).map(([bucket, defaults]) => {
+    const accounts = (Array.isArray(legacy[bucket]) ? legacy[bucket] : [])
+      .map((account, index) => normalizeStoredAccount(account, bucket, index + defaults.length))
+      .filter((account) => account?.passwordHash);
+    return [bucket, [...defaults.filter((account) => !accounts.some(({ id }) => id === account.id)), ...accounts]];
+  }));
 }
 
-async function writeRoleDataToSupabase(roleData) {
-  if (!supabase) return false;
-  try {
-    const payload = normalizeRoleDataStore(roleData);
-    const rows = Object.entries(payload)
-      .flatMap(([bucket, accounts]) => accounts.map((account, index) => buildProfileRow(account, bucket, index)))
-      .filter(Boolean);
-    const deleted = await deleteAllRows('profiles');
-    if (!deleted && rows.length) {
-      console.warn('Supabase account write skipped: old profiles could not be cleared.');
-      return false;
-    }
-    if (rows.length) {
-      const { error } = await supabase.from('profiles').upsert(rows, { onConflict: 'username' });
-      if (error) {
-        console.warn('Supabase account write skipped:', error.message);
-        return false;
-      }
-    }
-    return true;
-  } catch (error) {
-    console.warn('Supabase account write failed:', error.message);
-    return false;
-  }
+function writeLocalAccounts(roleData) {
+  const temporaryFile = `${localAccountsFile}.tmp`;
+  fs.writeFileSync(temporaryFile, JSON.stringify(roleData), { mode: 0o600 });
+  fs.renameSync(temporaryFile, localAccountsFile);
 }
 
 async function getRoleDataStore() {
-  const supabaseStore = await readRoleDataFromSupabase();
-  if (supabaseStore) return normalizeRoleDataStore(supabaseStore);
-  const legacyState = await readAppState();
-  const seeded = normalizeRoleDataStore(legacyState.roleData || buildDefaultRoleDataStore());
-  await writeRoleDataToSupabase(seeded);
-  return seeded;
-}
+  if (!supabase) {
+    if (!fs.existsSync(localAccountsFile)) writeLocalAccounts(initialRoleData());
+    return JSON.parse(fs.readFileSync(localAccountsFile, 'utf8'));
+  }
 
-async function saveRoleDataStore(roleData) {
-  const normalized = normalizeRoleDataStore(roleData);
-  await writeRoleDataToSupabase(normalized);
-  return normalized;
+  const { data, error } = await supabase.from('profiles')
+    .select('id, public_id, full_name, role, username, email, password_hash, created_at')
+    .order('created_at', { ascending: true });
+  if (error) throw error;
+
+  if (!data.some((profile) => profile.role === 'admin' && profile.password_hash)) {
+    const seed = buildDefaultRoleDataStore().admins[0];
+    const { error: seedError } = await supabase.from('profiles')
+      .upsert(buildProfileRow(seed, 'admin'), { onConflict: 'id', ignoreDuplicates: true });
+    if (seedError) throw seedError;
+    const { data: admin, error: readError } = await supabase.from('profiles')
+      .select('id, public_id, full_name, role, username, email, password_hash, created_at')
+      .eq('id', stableUuid('profile', seed.id)).single();
+    if (readError) throw readError;
+    data.push(admin);
+  }
+
+  const roleData = { teachers: [], parents: [], admins: [] };
+  for (const profile of data) {
+    const bucket = ROLE_TYPE_TO_BUCKET[profile.role];
+    if (bucket && profile.password_hash) {
+      roleData[bucket].push({
+        ...toPublicAccountFromProfile(profile),
+        dbId: profile.id,
+        passwordHash: profile.password_hash
+      });
+    }
+  }
+  return roleData;
 }
 
 async function readProfilesIndex() {
@@ -640,14 +576,14 @@ async function readProfilesIndex() {
   try {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, role, username')
+      .select('id, public_id, role, username')
       .order('created_at', { ascending: true });
     if (error || !Array.isArray(data)) return { byDbId: new Map(), byPublicId: new Map(), byUsername: new Map() };
     const byDbId = new Map();
     const byPublicId = new Map();
     const byUsername = new Map();
     data.forEach((profile) => {
-      const publicId = publicAccountIdForRoleUsername(profile.role, profile.username);
+      const publicId = profile.public_id || publicAccountIdForRoleUsername(profile.role, profile.username);
       byDbId.set(String(profile.id), publicId);
       byPublicId.set(publicId, String(profile.id));
       byUsername.set(String(profile.username || '').trim().toLocaleLowerCase('sq-AL'), String(profile.id));
@@ -1117,67 +1053,240 @@ app.put('/api/app-state', async (req, res) => {
   res.json({ saved: true, updatedAt: next.updatedAt });
 });
 
-app.get('/api/accounts', async (_req, res) => {
-  const roleData = await getRoleDataStore();
-  res.json({ roleData: toPublicRoleData(roleData) });
-});
+const accountSessions = new Map();
+const sessionDurationMs = 8 * 60 * 60 * 1000;
+
+function issueAccountSession(role, user) {
+  const now = Date.now();
+  for (const [token, session] of accountSessions) {
+    if (session.expiresAt <= now) accountSessions.delete(token);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  accountSessions.set(token, {
+    role, id: user.id, passwordHash: user.passwordHash, expiresAt: now + sessionDurationMs
+  });
+  return token;
+}
+
+function accountSessionToken(req) {
+  return req.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+}
+
+function requireAccountSession(req, res, next) {
+  const session = accountSessions.get(accountSessionToken(req));
+  if (!session || session.expiresAt <= Date.now()) {
+    return res.status(401).json({ error: 'Hyni përsëri në llogarinë tuaj.' });
+  }
+  req.accountSession = session;
+  res.set('Cache-Control', 'no-store');
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (req.accountSession.role !== 'admin') {
+    return res.status(403).json({ error: 'Ky veprim lejohet vetëm për administratorin.' });
+  }
+  next();
+}
+
+function sessionAccount(req, roleData) {
+  const { role, id, passwordHash } = req.accountSession;
+  return roleData[ROLE_TYPE_TO_BUCKET[role]].find((account) =>
+    account.id === id && account.passwordHash === passwordHash);
+}
+
+function normalizeLoginIdentifier(value) {
+  return String(value ?? '').trim().toLocaleLowerCase('sq-AL');
+}
+
+function isValidEmail(email) {
+  return email.length <= 254
+    && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email);
+}
+
+function hasIdentifierConflict(roleData, username, email, owner) {
+  return Object.values(roleData).flat().some((account) => account !== owner && (
+    (username && account.username === username)
+    || (email && normalizeLoginIdentifier(account.email) === email)
+  ));
+}
+
+function sendAccountError(res, error) {
+  if (error.code === '23505') {
+    return res.status(409).json({ error: 'Ky username ose email është tashmë në përdorim.' });
+  }
+  console.error('Account storage failed:', error.code || error.name);
+  return res.status(503).json({ error: 'Shërbimi i llogarive nuk është i disponueshëm. Provoni përsëri.' });
+}
+
+// Keep local read/modify/write operations in order, including requests that arrive together.
+let pendingAccountWrite = Promise.resolve();
+function runAccountWrite(write) {
+  const operation = pendingAccountWrite.then(write);
+  pendingAccountWrite = operation.catch(() => {});
+  return operation;
+}
+
+function serializeAccountWrite(handler) {
+  return (req, res) => runAccountWrite(() => handler(req, res));
+}
 
 app.post('/api/login', async (req, res) => {
-  const role = String(req.body?.role || '').trim().toLocaleLowerCase('sq-AL');
-  const username = String(req.body?.username || '').trim().toLocaleLowerCase('sq-AL');
-  const password = String(req.body?.password || '');
-  const bucket = ROLE_TYPE_TO_BUCKET[role];
-  if (!bucket || !username || !password) {
+  const role = normalizeLoginIdentifier(req.body?.role);
+  const identifier = normalizeLoginIdentifier(req.body?.username);
+  const password = String(req.body?.password ?? '');
+  if (!Object.hasOwn(ROLE_TYPE_TO_BUCKET, role) || !identifier || !password || password.length > 1024) {
     return res.status(400).json({ error: 'Roli, username dhe fjalëkalimi janë të detyrueshme.' });
   }
-  const roleData = await getRoleDataStore();
-  const user = (roleData[bucket] || []).find((account) => account.username === username);
-  if (!user || !verifyAccountPassword(password, user.passwordHash)) {
-    return res.status(401).json({ error: 'Username ose fjalëkalimi nuk është i saktë.' });
+  try {
+    const roleData = await getRoleDataStore();
+    const accounts = roleData[ROLE_TYPE_TO_BUCKET[role]];
+    const user = accounts.find((account) => account.username === identifier)
+      || accounts.find((account) => normalizeLoginIdentifier(account.email) === identifier);
+    if (!user || !verifyAccountPassword(password, user.passwordHash)) {
+      return res.status(401).json({ error: 'Username, email ose fjalëkalimi nuk është i saktë.' });
+    }
+    res.set('Cache-Control', 'no-store').json({
+      user: toPublicAccount(user),
+      token: issueAccountSession(role, user),
+      ...(role === 'admin' ? { roleData: toPublicRoleData(roleData) } : {})
+    });
+  } catch (error) {
+    sendAccountError(res, error);
   }
-  const { passwordHash, ...publicUser } = user;
-  res.json({ user: publicUser, roleData: toPublicRoleData(roleData) });
 });
 
-app.post('/api/accounts', async (req, res) => {
-  const accountType = String(req.body?.accountType || '').trim();
-  const bucket = ['teachers', 'parents', 'admins'].includes(accountType) ? accountType : '';
-  const role = roleFromBucket(bucket);
-  const name = String(req.body?.name || '').trim();
-  const username = String(req.body?.username || '').trim().toLocaleLowerCase('sq-AL');
-  const email = String(req.body?.email || '').trim();
-  const password = String(req.body?.password || '');
-  if (!bucket || !role || !name || !username || !email || password.length < 6) {
-    return res.status(400).json({ error: 'Të gjitha fushat e llogarisë janë të detyrueshme.' });
-  }
-  const roleData = await getRoleDataStore();
-  const usernameExists = Object.values(roleData).flat().some((account) => account.username === username);
-  if (usernameExists) {
-    return res.status(409).json({ error: 'Ky username ekziston tashmë.' });
-  }
-  roleData[bucket].push(normalizeStoredAccount({
-    id: publicAccountIdForRoleUsername(role, username),
-    name,
-    username,
-    email,
-    passwordHash: hashAccountPassword(password),
-    createdAt: new Date().toISOString()
-  }, bucket, roleData[bucket].length));
-  const saved = await saveRoleDataStore(roleData);
-  res.json({ roleData: toPublicRoleData(saved) });
+app.post('/api/logout', (req, res) => {
+  accountSessions.delete(accountSessionToken(req));
+  res.sendStatus(204);
 });
 
-app.delete('/api/accounts/:accountType/:accountId', async (req, res) => {
-  const accountType = String(req.params.accountType || '').trim();
-  const accountId = String(req.params.accountId || '').trim();
-  if (!['teachers', 'parents', 'admins'].includes(accountType) || !accountId) {
-    return res.status(400).json({ error: 'Llogaria nuk është e vlefshme.' });
+app.patch('/api/profile', requireAccountSession, serializeAccountWrite(async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const newPassword = req.body?.newPassword;
+  const username = req.body?.username === undefined ? undefined : normalizeLoginIdentifier(req.body.username);
+  const email = req.body?.email === undefined ? undefined : normalizeLoginIdentifier(req.body.email);
+  if (!currentPassword || currentPassword.length > 1024 ||
+      (newPassword !== undefined && (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 1024)) ||
+      (username !== undefined && (!username || username.length > 254)) ||
+      (email !== undefined && !isValidEmail(email)) ||
+      (newPassword === undefined && username === undefined && email === undefined)) {
+    return res.status(400).json({ error: 'Kontrolloni të dhënat. Fjalëkalimi i ri duhet të ketë të paktën 8 karaktere.' });
   }
-  const roleData = await getRoleDataStore();
-  roleData[accountType] = (roleData[accountType] || []).filter((account) => account.id !== accountId);
-  const saved = await saveRoleDataStore(roleData);
-  res.json({ roleData: toPublicRoleData(saved) });
+
+  try {
+    const roleData = await getRoleDataStore();
+    const user = sessionAccount(req, roleData);
+    if (!user) return res.status(401).json({ error: 'Hyni përsëri në llogarinë tuaj.' });
+    if (!verifyAccountPassword(currentPassword, user.passwordHash)) {
+      return res.status(403).json({ error: 'Fjalëkalimi aktual nuk është i saktë.' });
+    }
+    const changes = {};
+    if (username !== undefined && username !== user.username) changes.username = username;
+    if (email !== undefined && email !== user.email) changes.email = email;
+    if (hasIdentifierConflict(roleData, changes.username, changes.email, user)) {
+      return res.status(409).json({ error: 'Ky username ose email është tashmë në përdorim.' });
+    }
+    if (newPassword !== undefined) changes.passwordHash = hashAccountPassword(newPassword);
+
+    if (Object.keys(changes).length) {
+      if (supabase) {
+        const { passwordHash, ...fields } = changes;
+        const { data, error } = await supabase.from('profiles').update({
+          ...fields,
+          public_id: user.id,
+          ...(passwordHash ? { password_hash: passwordHash } : {})
+        }).eq('id', user.dbId).eq('password_hash', user.passwordHash).select('id').maybeSingle();
+        if (error) throw error;
+        if (!data) return res.status(409).json({ error: 'Llogaria ka ndryshuar. Hyni përsëri.' });
+      }
+      Object.assign(user, changes);
+      if (!supabase) writeLocalAccounts(roleData);
+    }
+    if (changes.passwordHash) req.accountSession.passwordHash = changes.passwordHash;
+    res.json({ user: toPublicAccount(user) });
+  } catch (error) {
+    sendAccountError(res, error);
+  }
+}));
+
+app.post('/api/accounts', requireAccountSession, requireAdmin, async (req, res) => {
+  const created = await runAccountWrite(async () => {
+    const bucket = String(req.body?.accountType ?? '');
+    const role = ['teachers', 'parents'].includes(bucket) ? roleFromBucket(bucket) : '';
+    const name = String(req.body?.name ?? '').trim();
+    const username = normalizeLoginIdentifier(req.body?.username);
+    const email = normalizeLoginIdentifier(req.body?.email);
+    const password = String(req.body?.password ?? '');
+    if (!role || !name || !username || username.length > 254 || !isValidEmail(email)
+        || password.length < 6 || password.length > 1024) {
+      res.status(400).json({ error: 'Kontrolloni të dhënat e llogarisë.' });
+      return;
+    }
+    try {
+      const roleData = await getRoleDataStore();
+      if (!sessionAccount(req, roleData)) {
+        res.status(401).json({ error: 'Hyni përsëri në llogarinë tuaj.' });
+        return;
+      }
+      if (hasIdentifierConflict(roleData, username, email)) {
+        res.status(409).json({ error: 'Ky username ose email është tashmë në përdorim.' });
+        return;
+      }
+      const user = { id: crypto.randomUUID(), name, username, email,
+        passwordHash: hashAccountPassword(password), createdAt: new Date().toISOString() };
+      if (supabase) {
+        const { error } = await supabase.from('profiles').insert(buildProfileRow(user, role));
+        if (error) throw error;
+      }
+      roleData[bucket].push(user);
+      if (!supabase) writeLocalAccounts(roleData);
+      return { user, password, roleData };
+    } catch (error) {
+      sendAccountError(res, error);
+    }
+  });
+
+  if (!created) return;
+  const { user, password, roleData } = created;
+  let welcomeEmailSent = false;
+  try {
+    await sendWelcomeEmail(user, password);
+    welcomeEmailSent = true;
+  } catch (error) {
+    console.error('Welcome email failed:', {
+      code: error.code || error.name,
+      responseCode: error.responseCode,
+      command: error.command,
+      missingSettings: error.missingSettings
+    });
+  }
+  res.status(201).json({ roleData: toPublicRoleData(roleData), welcomeEmailSent });
 });
+
+app.delete('/api/accounts/:accountType/:accountId', requireAccountSession, requireAdmin,
+  serializeAccountWrite(async (req, res) => {
+    const { accountType, accountId } = req.params;
+    if (!['teachers', 'parents'].includes(accountType)) {
+      return res.status(400).json({ error: 'Llogaria nuk është e vlefshme.' });
+    }
+    try {
+      const roleData = await getRoleDataStore();
+      if (!sessionAccount(req, roleData)) return res.status(401).json({ error: 'Hyni përsëri në llogarinë tuaj.' });
+      const account = roleData[accountType].find(({ id }) => id === accountId);
+      if (!account) return res.status(404).json({ error: 'Llogaria nuk u gjet.' });
+      if (supabase) {
+        const { error } = await supabase.from('profiles').delete().eq('id', account.dbId);
+        if (error) throw error;
+      }
+      roleData[accountType] = roleData[accountType].filter(({ id }) => id !== accountId);
+      if (!supabase) writeLocalAccounts(roleData);
+      res.json({ roleData: toPublicRoleData(roleData) });
+    } catch (error) {
+      sendAccountError(res, error);
+    }
+  })
+);
 
 app.get('/api/calendar-events', async (req, res) => {
   const teacherId = String(req.query.teacherId || '').trim();

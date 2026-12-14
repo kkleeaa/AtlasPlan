@@ -133,9 +133,10 @@ const parentRoutes = [
   ["progress", "PR", "Progresi i fëmijës"],
   ["reports", "RP", "Raportet"],
   ["schedules", "OR", "Orari"],
-  ["boards", "GM", "Gjenero materiale"]
+  ["boards", "GM", "Gjenero materiale"],
+  ["settings", "CI", "Cilësimet"]
 ];
-const adminRoutes = [["admin", "AD", "Paneli i administratorit"]];
+const adminRoutes = [["admin", "AD", "Paneli i administratorit"], ["settings", "CI", "Cilësimet"]];
 let routes = teacherRoutes;
 
 const state = {
@@ -174,12 +175,6 @@ const defaultRoleData = {
   parents: [],
   admins: [{ id: "admin-demo", name: "Administratori", username: "admin", email: "admin@atlas.al" }]
 };
-const legacyRolePasswords = Object.freeze({
-  teachers: "",
-  parents: "",
-  admins: "atlas123"
-});
-
 function normalizeAccount(account, fallbackRoleKey, fallbackIndex = 0) {
   if (!account || typeof account !== "object") return null;
   const defaultAccount = defaultRoleData[fallbackRoleKey]?.[fallbackIndex];
@@ -217,62 +212,78 @@ function replaceRoleData(nextRoleData = {}) {
   });
 }
 
-async function syncRoleDataFromServer() {
-  const response = await atlasFetch("http://localhost:5001/api/accounts");
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const payload = await response.json();
-  replaceRoleData(payload?.roleData || {});
-  return roleData;
+let accountToken = null;
+
+function accountHeaders(token = accountToken) {
+  return { "Content-Type": "application/json", Authorization: `Bearer ${token || ""}` };
 }
 
 async function loginWithServer(role, username, password) {
-  const response = await atlasFetch("http://localhost:5001/api/login", {
+  const response = await fetch("http://localhost:5001/api/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ role, username, password })
   });
   const payload = await response.json().catch(() => ({}));
-  if (response.status === 404) {
-    return loginWithLegacyFallback(role, username, password);
-  }
   if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
-  replaceRoleData(payload?.roleData || {});
-  return normalizeAccount(payload?.user || {}, `${role}s`, 0);
-}
-
-async function loginWithLegacyFallback(role, username, password) {
-  const bucket = `${role}s`;
-  const persistent = await loadPersistentState();
-  const sourceAccounts = Array.isArray(persistent?.roleData?.[bucket]) && persistent.roleData[bucket].length
-    ? persistent.roleData[bucket]
-    : defaultRoleData[bucket];
-  const normalizedAccounts = sourceAccounts
-    .map((account, index) => ({
-      normalized: normalizeAccount(account, bucket, index),
-      rawPassword: String(account?.password || legacyRolePasswords[bucket] || "")
-    }))
-    .filter((account) => account.normalized);
-  const matched = normalizedAccounts.find((account) =>
-    String(account.normalized.username || "").toLowerCase() === String(username || "").trim().toLowerCase()
-      && account.rawPassword === String(password || "")
-  );
-  if (!matched) {
-    throw new Error("Username ose fjalëkalimi nuk është i saktë për këtë rol.");
-  }
-  replaceRoleData({ [bucket]: normalizedAccounts.map((account) => account.normalized) });
-  return matched.normalized;
+  accountToken = payload.token;
+  replaceRoleData(payload.roleData || {});
+  return normalizeAccount(payload.user, `${role}s`, 0);
 }
 
 async function createAccountOnServer(payload) {
-  const response = await atlasFetch("http://localhost:5001/api/accounts", {
+  const response = await fetch("http://localhost:5001/api/accounts", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: accountHeaders(),
     body: JSON.stringify(payload)
   });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 404) throw new Error("Backend-i duhet të rifillohet për menaxhimin e llogarive.");
   if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
-  replaceRoleData(data?.roleData || {});
+  replaceRoleData(data.roleData || {});
+  return data.welcomeEmailSent;
+}
+
+async function saveAccountSettings(form) {
+  const fields = new FormData(form);
+  const payload = { currentPassword: fields.get("currentPassword") };
+  if (form.id === "accountPasswordForm") {
+    payload.newPassword = fields.get("newPassword");
+    if (payload.newPassword !== fields.get("confirmPassword")) {
+      toast("Fjalëkalimet e reja nuk përputhen.");
+      return;
+    }
+  } else {
+    if (fields.get("username").trim() !== activeUser.username) payload.username = fields.get("username");
+    if (fields.get("email").trim() !== activeUser.email) payload.email = fields.get("email");
+    if (payload.username === undefined && payload.email === undefined) {
+      toast("Nuk ka ndryshime për të ruajtur.");
+      return;
+    }
+  }
+  const token = accountToken;
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const response = await fetch("http://localhost:5001/api/profile", {
+      method: "PATCH",
+      headers: accountHeaders(token),
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (token !== accountToken) return;
+    if (response.status === 401) logout();
+    if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+    activeUser = normalizeAccount(data.user, `${activeRole}s`);
+    const accounts = roleData[`${activeRole}s`];
+    const index = accounts.findIndex(({ id }) => id === activeUser.id);
+    if (index >= 0) accounts[index] = activeUser;
+    if (state.route === "settings") navigate("settings");
+    toast("Ndryshimet u ruajtën.");
+  } catch (error) {
+    toast(error.message || "Ndryshimet nuk mund të ruheshin.");
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 async function deleteChildRelatedDataOnServer(studentId) {
@@ -287,7 +298,8 @@ async function deleteChildRelatedDataOnServer(studentId) {
 
 async function deleteAccountOnServer(accountType, accountId) {
   const response = await atlasFetch(`http://localhost:5001/api/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(accountId)}`, {
-    method: "DELETE"
+    method: "DELETE",
+    headers: accountHeaders()
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 404) throw new Error("Backend-i duhet të rifillohet për menaxhimin e llogarive.");
@@ -469,6 +481,12 @@ async function handleRoleLogin(event) {
 }
 
 function logout() {
+  if (accountToken) {
+    void fetch("http://localhost:5001/api/logout", {
+      method: "POST", headers: accountHeaders()
+    }).catch(() => {});
+  }
+  accountToken = null;
   localStorage.removeItem("atlas-active-session");
   activeRole = null;
   activeUser = null;
@@ -479,11 +497,6 @@ function logout() {
 }
 
 async function init() {
-  try {
-    await syncRoleDataFromServer();
-  } catch (error) {
-    console.warn("Llogaritë nga serveri nuk u ngarkuan; po përdoret lista rezervë.", error);
-  }
   const persistent = await loadPersistentState();
   const savedStudents = Array.isArray(persistent.students) ? persistent.students : safeLocalJson("atlas-students", null);
   const validSavedStudents = Array.isArray(savedStudents)
@@ -1005,6 +1018,10 @@ async function handleSubmit(event) {
     await generatePlan();
     return;
   }
+  if (["accountIdentityForm", "accountPasswordForm"].includes(event.target.id)) {
+    await saveAccountSettings(event.target);
+    return;
+  }
   if (event.target.id === "adminAccountForm") {
     const formData = new FormData(event.target);
     const type = String(formData.get("accountType"));
@@ -1014,8 +1031,11 @@ async function handleSubmit(event) {
       .some((account) => String(account?.username || "").toLowerCase() === username);
     if (!username) return toast("Vendosni një username.");
     if (usernameExists) return toast("Ky username ekziston tashmë. Zgjidhni një tjetër.");
+    const submit = event.target.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    let welcomeEmailSent;
     try {
-      await createAccountOnServer({
+      welcomeEmailSent = await createAccountOnServer({
         accountType: type,
         name: String(formData.get("name")),
         username,
@@ -1026,9 +1046,12 @@ async function handleSubmit(event) {
       console.error("Account creation failed.", error);
       toast(error?.message || "Llogaria nuk mund të krijohej.");
       return;
+    } finally {
+      submit.disabled = false;
     }
+    if (activeRole !== "admin") return;
     navigate("admin");
-    toast("Llogaria u krijua me sukses.");
+    toast(welcomeEmailSent ? "Llogaria u krijua dhe emaili u dërgua." : "Llogaria u krijua, por emaili nuk u dërgua.");
     return;
   }
   if (event.target.matches("[data-admin-link]")) {
@@ -1178,9 +1201,9 @@ function renderAdmin() {
       <article class="stat-card"><span>Fëmijë aktivë</span><strong>${state.students.length}</strong></article>
     </section>
     <section class="admin-role-grid">
-      <form class="glass-card" id="adminAccountForm"><p class="eyebrow">Llogari e re</p><h2>Krijo llogari</h2>
-        ${field("Roli", `<select name="accountType"><option value="teachers">Mësues</option><option value="parents">Prind</option></select>`)}
-        ${field("Emri", `<input name="name" required />`)}${field("Username", `<input name="username" required autocomplete="off" />`)}${field("Email", `<input name="email" type="email" required />`)}${field("Fjalëkalimi fillestar", `<input name="password" type="password" minlength="6" required />`)}
+      <form class="glass-card" id="adminAccountForm" autocomplete="off"><p class="eyebrow">Llogari e re</p><h2>Krijo llogari</h2>
+        ${field("Roli", `<select name="accountType" required><option value="" selected disabled>Zgjidhni rolin</option><option value="teachers">Mësues</option><option value="parents">Prind</option></select>`)}
+        ${field("Emri", `<input name="name" required />`)}${field("Username", `<input name="username" required autocomplete="off" />`)}${field("Email", `<input name="email" type="email" required />`)}${field("Fjalëkalimi fillestar", `<input name="password" type="password" autocomplete="new-password" minlength="6" required />`)}
         <button class="primary-button" type="submit">Krijo llogarinë</button>
         <p class="admin-email-note">Përdoruesi hyn me username dhe fjalëkalimin që caktoni këtu.</p>
       </form>
@@ -2360,6 +2383,25 @@ function renderCoach() {
 function renderSettings() {
   return `
     <section class="settings-grid">
+      <article class="settings-panel">
+        <h2>Të dhënat e llogarisë</h2>
+        <form id="accountIdentityForm">
+          ${field("Username", `<input name="username" autocomplete="username" maxlength="254" required value="${escapeHtml(activeUser?.username || "")}" />`)}
+          ${field("Email", `<input name="email" type="email" autocomplete="email" maxlength="254" value="${escapeHtml(activeUser?.email || "")}" />`)}
+          ${field("Fjalëkalimi aktual", '<input name="currentPassword" type="password" autocomplete="current-password" required />')}
+          <button type="submit" class="primary-button">Ruaj të dhënat</button>
+        </form>
+      </article>
+      <article class="settings-panel">
+        <h2>Ndrysho fjalëkalimin</h2>
+        <form id="accountPasswordForm">
+          <input name="username" autocomplete="username" value="${escapeHtml(activeUser?.username || "")}" hidden />
+          ${field("Fjalëkalimi aktual", '<input name="currentPassword" type="password" autocomplete="current-password" required />')}
+          ${field("Fjalëkalimi i ri", '<input name="newPassword" type="password" autocomplete="new-password" minlength="8" required />')}
+          ${field("Konfirmo fjalëkalimin e ri", '<input name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required />')}
+          <button type="submit" class="primary-button">Ruaj fjalëkalimin</button>
+        </form>
+      </article>
       <article class="settings-panel">
         <p class="eyebrow">Pamja</p>
         <h2>Cilësimet</h2>

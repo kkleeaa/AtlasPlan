@@ -4,3 +4,5 @@ node_modules/
 *.log
 data/calendar-events.json
 .DS_Store
+data/accounts.json
+data/accounts.json.tmp

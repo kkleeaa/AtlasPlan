@@ -19,6 +19,7 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "mammoth": "^1.12.2",
+    "nodemailer": "^10.6.7",
     "openai": "^7.10.0",
     "pdf-parse": "^2.4.5"
   }
