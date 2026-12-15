@@ -2,11 +2,15 @@ import { renderDashboard } from "./dashboard.js?v=7";
 import { parseIEP, normalizeParsedStudent, sanitizePlanText, Student, placeholderEncryptedStorage } from "./parser.js?v=3";
 import { educationalTools, recommendTools } from "./toolMatcher.js";
 import { generateAAC, materialToMarkdown } from "./aacGenerator.js";
-import { teacherCoach, streamTeacherCoach, renderMarkdown } from "./chatbot.js?v=gemini4";
+import { teacherCoach, streamTeacherCoach, renderMarkdown } from "./chatbot.js?v=gemini6";
 import { createProgressEntry, summarizeProgress, generateParentReport } from "./evaluation.js";
 import "./vendor/jspdf.umd.min.js";
 
 document.documentElement.dataset.pdfExporter = typeof window.jspdf?.jsPDF === "function" ? "ready" : "missing";
+
+function atlasApi(path) {
+  return window.AtlasReliability?.apiUrl?.(path) ?? path;
+}
 
 async function atlasFetch(url, options = {}) {
   if (window.AtlasReliability?.fetchWithRetry) {
@@ -73,7 +77,7 @@ async function loadPersistentState() {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 1500);
   try {
-    const response = await fetch("http://localhost:5001/api/app-state", { signal: controller.signal });
+    const response = await fetch(atlasApi("/api/app-state"), { signal: controller.signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     persistentStateCache = payload?.state && typeof payload.state === "object" ? payload.state : {};
@@ -89,7 +93,7 @@ async function loadPersistentState() {
 async function persistServerState(patch) {
   persistentStateCache = { ...(persistentStateCache || {}), ...patch };
   try {
-    const response = await atlasFetch("http://localhost:5001/api/app-state", {
+    const response = await atlasFetch(atlasApi("/api/app-state"), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       keepalive: true,
@@ -103,7 +107,7 @@ async function persistServerState(patch) {
 
 async function persistServerStateOrThrow(patch) {
   persistentStateCache = { ...(persistentStateCache || {}), ...patch };
-  const response = await atlasFetch("http://localhost:5001/api/app-state", {
+  const response = await atlasFetch(atlasApi("/api/app-state"), {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     keepalive: true,
@@ -219,7 +223,7 @@ function accountHeaders(token = accountToken) {
 }
 
 async function loginWithServer(role, username, password) {
-  const response = await fetch("http://localhost:5001/api/login", {
+  const response = await fetch(atlasApi("/api/login"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ role, username, password })
@@ -232,7 +236,7 @@ async function loginWithServer(role, username, password) {
 }
 
 async function createAccountOnServer(payload) {
-  const response = await fetch("http://localhost:5001/api/accounts", {
+  const response = await fetch(atlasApi("/api/accounts"), {
     method: "POST",
     headers: accountHeaders(),
     body: JSON.stringify(payload)
@@ -264,7 +268,7 @@ async function saveAccountSettings(form) {
   const submit = form.querySelector('button[type="submit"]');
   submit.disabled = true;
   try {
-    const response = await fetch("http://localhost:5001/api/profile", {
+    const response = await fetch(atlasApi("/api/profile"), {
       method: "PATCH",
       headers: accountHeaders(token),
       body: JSON.stringify(payload)
@@ -287,7 +291,7 @@ async function saveAccountSettings(form) {
 }
 
 async function deleteChildRelatedDataOnServer(studentId) {
-  const response = await atlasFetch(`http://localhost:5001/api/children/${encodeURIComponent(studentId)}/related-data`, {
+  const response = await atlasFetch(atlasApi(`/api/children/${encodeURIComponent(studentId)}/related-data`), {
     method: "DELETE"
   });
   const data = await response.json().catch(() => ({}));
@@ -297,7 +301,7 @@ async function deleteChildRelatedDataOnServer(studentId) {
 }
 
 async function deleteAccountOnServer(accountType, accountId) {
-  const response = await atlasFetch(`http://localhost:5001/api/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(accountId)}`, {
+  const response = await atlasFetch(atlasApi(`/api/accounts/${encodeURIComponent(accountType)}/${encodeURIComponent(accountId)}`), {
     method: "DELETE",
     headers: accountHeaders()
   });
@@ -482,7 +486,7 @@ async function handleRoleLogin(event) {
 
 function logout() {
   if (accountToken) {
-    void fetch("http://localhost:5001/api/logout", {
+    void fetch(atlasApi("/api/logout"), {
       method: "POST", headers: accountHeaders()
     }).catch(() => {});
   }
@@ -1947,7 +1951,7 @@ async function loadCalendarEvents() {
     return;
   }
   try {
-    const response = await atlasFetch(`http://localhost:5001/api/calendar-events?teacherId=${encodeURIComponent(teacherId)}`);
+    const response = await atlasFetch(atlasApi(`/api/calendar-events?teacherId=${encodeURIComponent(teacherId)}`));
     if (!response.ok) throw new Error("Calendar unavailable");
     state.calendarEvents = filterCalendarEventsForRole((await response.json()).events || []);
   } catch {
@@ -1994,7 +1998,7 @@ function calendarEventDateForYear(event, year) {
 
 async function syncStudentBirthdayEvent(student) {
   try {
-    await atlasFetch("http://localhost:5001/api/calendar-events/sync-birthday", {
+    await atlasFetch(atlasApi("/api/calendar-events/sync-birthday"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ studentId: student.id, teacherId: student.teacherId, studentName: student.name, birthday: student.birthday })
@@ -2009,7 +2013,7 @@ async function saveCalendarEvent(formData) {
   const event = Object.fromEntries(formData.entries());
   event.teacherId = activeUser.id;
   try {
-    const response = await atlasFetch("http://localhost:5001/api/calendar-events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(event) });
+    const response = await atlasFetch(atlasApi("/api/calendar-events"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(event) });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "Ngjarja nuk u ruajt.");
     const index = state.calendarEvents.findIndex((item) => item.id === payload.event.id);
@@ -2027,7 +2031,7 @@ async function saveCalendarEvent(formData) {
 async function deleteCalendarEvent(eventId) {
   if (activeRole !== "teacher" || !activeUser?.id) return;
   try {
-    const response = await atlasFetch(`http://localhost:5001/api/calendar-events/${encodeURIComponent(eventId)}?teacherId=${encodeURIComponent(activeUser.id)}`, { method: "DELETE" });
+    const response = await atlasFetch(atlasApi(`/api/calendar-events/${encodeURIComponent(eventId)}?teacherId=${encodeURIComponent(activeUser.id)}`), { method: "DELETE" });
     if (!response.ok) throw new Error("Ngjarja nuk u fshi.");
     state.calendarEvents = state.calendarEvents.filter((event) => event.id !== eventId);
     safeLocalSet(`atlas-calendar-${activeUser.id}`, JSON.stringify(state.calendarEvents));
@@ -2455,7 +2459,7 @@ async function readPlanFile(file) {
     for (let offset = 0; offset < bytes.length; offset += 0x8000) {
       binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
     }
-    const response = await atlasFetch("http://localhost:5001/api/extract-plan-text", {
+    const response = await atlasFetch(atlasApi("/api/extract-plan-text"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ fileName: file.name, data: btoa(binary) })
@@ -2490,7 +2494,7 @@ async function generatePlan() {
   let summary = buildPlanSummary(locallyParsed);
   let analysisSource = "lokal";
   try {
-    const response = await atlasFetch("http://localhost:5001/api/generate-plan", {
+    const response = await atlasFetch(atlasApi("/api/generate-plan"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2526,14 +2530,28 @@ async function generatePlan() {
     source: analysisSource,
     analyzedAt: new Date().toISOString()
   };
-  output.innerHTML = `<section class="glass-card plan-summary"><p class="eyebrow">Përmbledhja e planit</p><h3>Përmbledhje e strukturuar</h3><div class="plan-summary-grid">${summaryCard("Pikat e forta", summary.strengths)}${summaryCard("Sfidat kryesore", summary.challenges)}${summaryCard("Objektivat e sugjeruara", summary.objectives)}</div><p class="plan-save-status" id="planSaveStatus">Përmbledhja është gati, por nuk është lidhur me asnjë nxënës.</p><button class="text-button" id="planSaveOptionsButton" type="button" data-action="show-plan-save-options">Zgjidh ruajtjen</button></section>`;
+  output.innerHTML = `
+    <section class="glass-card plan-summary">
+      <p class="eyebrow">Përmbledhja e planit</p>
+      <h3>Përmbledhje e strukturuar</h3>
+      <div class="plan-summary-grid">
+        ${summaryCard("Pikat e forta", summary.strengths)}
+        ${summaryCard("Sfidat kryesore", summary.challenges)}
+        ${summaryCard("Objektivat e sugjeruara", summary.objectives)}
+      </div>
+      <p class="plan-save-status" id="planSaveStatus">${planSummaryLifetime}</p>
+      <button class="text-button" id="planSaveOptionsButton" type="button" data-action="show-plan-save-options">Lidhe me një nxënës</button>
+    </section>
+  `;
   openPlanSaveConfirmation();
-  toast("Përmbledhja u krijua. Zgjidhni nëse dëshironi ta ruani.");
+  toast("Përmbledhja u krijua.");
 }
 
+const planSummaryLifetime = "Përmbledhja është e përkohshme dhe humbet kur mbyllni ose rifreskoni faqen.";
+
 function openPlanSaveConfirmation() {
-  openModal("Ruajtja e PIA", "A dëshironi ta ruani te një nxënës?", `
-    <p class="modal-choice-copy">Përmbledhja mund të shikohet edhe pa u lidhur me një profil.</p>
+  openModal("Përmbledhja e PIA-s", "A dëshironi ta lidhni me një nxënës?", `
+    <p class="modal-choice-copy">${planSummaryLifetime}</p>
     <div class="toolbar modal-choice-actions">
       <button class="primary-button" type="button" data-action="confirm-plan-save">Po</button>
       <button class="secondary-button" type="button" data-action="skip-plan-save">Jo</button>
@@ -2544,14 +2562,14 @@ function openPlanSaveConfirmation() {
 function openPlanStudentPicker() {
   if (!state.pendingPlanAnalysis) {
     closeModal();
-    return toast("Nuk ka përmbledhje në pritje për ruajtje.");
+    return toast("Nuk ka përmbledhje për t’u lidhur.");
   }
   const students = visibleStudents();
-  openModal("Zgjidhni profilin", "Te cili nxënës dëshironi ta ruani?", students.length ? `
+  openModal("Zgjidhni profilin", "Me cilin nxënës dëshironi ta lidhni?", students.length ? `
     <div class="plan-student-picker" role="list">
       ${students.map((student) => `<button class="student-preview-card plan-student-choice" type="button" data-action="assign-plan-student" data-student-id="${student.id}"><span class="animal-avatar" aria-hidden="true">${animalIcon(student.animal)}</span><span class="student-preview-name">${escapeHtml(student.name)}</span></button>`).join("")}
     </div>
-    <button class="text-button" type="button" data-action="skip-plan-save">Mos e ruaj</button>
+    <button class="text-button" type="button" data-action="skip-plan-save">Mos e lidh</button>
   ` : `<p>Nuk ka nxënës të disponueshëm për këtë llogari.</p><button class="secondary-button" type="button" data-action="skip-plan-save">Mbyll</button>`);
 }
 
@@ -2559,7 +2577,7 @@ function skipPlanSave() {
   state.pendingPlanAnalysis = null;
   closeModal();
   const status = document.getElementById("planSaveStatus");
-  if (status) status.textContent = "Përmbledhja po shfaqet pa u lidhur me ndonjë profil nxënësi.";
+  if (status) status.textContent = planSummaryLifetime;
   document.getElementById("planSaveOptionsButton")?.remove();
   toast("Përmbledhja nuk u lidh me asnjë nxënës.");
 }
@@ -2573,9 +2591,9 @@ function assignPlanToStudent(studentId) {
   state.pendingPlanAnalysis = null;
   closeModal();
   const status = document.getElementById("planSaveStatus");
-  if (status) status.textContent = `U ruajt te ${student.name} · Analizë ${analysis.source === "AI" ? "me AI" : "lokale"}`;
+  if (status) status.textContent = `U lidh me ${student.name} · Analizë ${analysis.source === "AI" ? "me AI" : "lokale"}. ${planSummaryLifetime}`;
   document.getElementById("planSaveOptionsButton")?.remove();
-  toast(`Plani PIA u ruajt te ${student.name}.`);
+  toast(`Përmbledhja e PIA-s u lidh përkohësisht me ${student.name}.`);
 }
 
 function normalizePlanSummary(value, fallback) {

@@ -33,7 +33,7 @@ export async function streamTeacherCoach(message, sessionId, onChunk, messages =
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 50000);
   try {
-    const response = await window.AtlasReliability.fetchWithRetry("http://localhost:5001/api/chat", {
+    const response = await window.AtlasReliability.fetchWithRetry(window.AtlasReliability.apiUrl("/api/chat"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message, sessionId, messages, context }),

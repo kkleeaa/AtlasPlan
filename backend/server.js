@@ -18,26 +18,29 @@ console.log("Key check:", process.env.OPENAI_API_KEY ? "Key loaded successfully!
 const app = express();
 const PORT = process.env.PORT || 5001;
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  timeout: 30000,
-  maxRetries: 2,
-});
-const openaiAac = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  timeout: 60000,
-  maxRetries: 2,
-});
-const openaiImages = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  timeout: 240000,
-  maxRetries: 2,
-});
-const openaiVision = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-  timeout: 45000,
-  maxRetries: 2,
-});
+const OPENAI_API_KEY = String(process.env.OPENAI_API_KEY || '').trim();
+
+function requireOpenAI(client) {
+  if (!client) {
+    const error = new Error('OPENAI_API_KEY nuk është konfiguruar në server. Shtojeni te backend/.env dhe ristartoni aplikacionin.');
+    error.status = 503;
+    throw error;
+  }
+  return client;
+}
+
+const openai = OPENAI_API_KEY
+  ? new OpenAI({ apiKey: OPENAI_API_KEY, timeout: 30000, maxRetries: 2 })
+  : null;
+const openaiAac = OPENAI_API_KEY
+  ? new OpenAI({ apiKey: OPENAI_API_KEY, timeout: 60000, maxRetries: 2 })
+  : null;
+const openaiImages = OPENAI_API_KEY
+  ? new OpenAI({ apiKey: OPENAI_API_KEY, timeout: 240000, maxRetries: 2 })
+  : null;
+const openaiVision = OPENAI_API_KEY
+  ? new OpenAI({ apiKey: OPENAI_API_KEY, timeout: 45000, maxRetries: 2 })
+  : null;
 
 const JSON_SYSTEM_RULE = 'You must respond ONLY with a valid JSON object matching the requested schema in standard Albanian (sq-AL). Never include markdown blocks like ```json, headers, or conversational text.';
 const FROZEN_APPROVED_GENERATION_NOTE = 'Do not change this frozen generation behavior unless the user explicitly asks for a new version.';
@@ -1521,7 +1524,7 @@ async function handleAtlasChat(req, res) {
       }
     }
     if (!stream && openaiConfigured) {
-      stream = await openai.chat.completions.create({
+      stream = await requireOpenAI(openai).chat.completions.create({
         model: FROZEN_TEXT_MODEL,
         messages: [
           { role: 'system', content: systemInstruction },
@@ -1872,7 +1875,7 @@ app.post('/api/generate-plan', async (req, res) => {
       return res.status(400).json({ error: 'Kërkesa nuk përmban tekst të vlefshëm për gjenerim.' });
     }
 
-    const completion = await openai.chat.completions.create({
+    const completion = await requireOpenAI(openai).chat.completions.create({
       model: FROZEN_TEXT_MODEL,
       messages: enforceJsonMessages(safeMessages),
       response_format: { type: 'json_object' },
@@ -1909,7 +1912,7 @@ app.post('/api/generate-module-content', async (req, res) => {
     }
     const childName = String(req.body?.childName || 'Fëmija').trim().slice(0, 80);
     const childDescription = String(req.body?.childDescription || '').trim().slice(0, 1000);
-    const completion = await openai.chat.completions.create({
+    const completion = await requireOpenAI(openai).chat.completions.create({
       model: FROZEN_TEXT_MODEL,
       temperature: FROZEN_TEMPERATURE,
       seed: FROZEN_SEED,
@@ -1948,7 +1951,7 @@ app.post('/api/generate-aac-board', async (req, res) => {
       }
     }
 
-    const completion = await openaiAac.chat.completions.create({
+    const completion = await requireOpenAI(openaiAac).chat.completions.create({
       model: FROZEN_TEXT_MODEL,
       response_format: { type: 'json_object' },
       temperature: FROZEN_TEMPERATURE,
@@ -1981,7 +1984,7 @@ app.post('/api/text-to-speech', async (req, res) => {
     const text = sanitizeTtsText(req.body?.text);
     if (!text) return res.status(400).json({ error: 'Teksti është i detyrueshëm.' });
 
-    const speech = await openai.audio.speech.create({
+    const speech = await requireOpenAI(openai).audio.speech.create({
       model: 'gpt-4o-mini-tts-2025-12-15',
       voice: 'nova',
       input: text,
@@ -2004,7 +2007,7 @@ app.post('/api/compare-character-likeness', async (req, res) => {
     if (typeof originalPhoto !== 'string' || typeof illustratedCharacter !== 'string') {
       return res.status(400).json({ error: 'Both character images are required.' });
     }
-    const completion = await openaiVision.chat.completions.create({
+    const completion = await requireOpenAI(openaiVision).chat.completions.create({
       model: FROZEN_TEXT_MODEL,
       temperature: FROZEN_TEMPERATURE,
       seed: FROZEN_SEED,
@@ -2079,7 +2082,7 @@ app.post('/api/generate-image', async (req, res) => {
     const style = "Clean, professional 2D digital illustration for a children's learning app. Clear subject, warm colors, natural anatomy, uncluttered background, no writing, no watermark.";
     const request = { prompt: `${style} Subject: ${prompt.trim()}`, size, quality, output_format: 'png' };
     const intervalMs = priority_class === 'storybook' ? STORYBOOK_IMAGE_INTERVAL_MS : IMAGE_START_INTERVAL_MS;
-    const result = await runImageRequest(() => openaiImages.images.generate({ model: 'gpt-image-2', ...request }), 3, intervalMs);
+    const result = await runImageRequest(() => requireOpenAI(openaiImages).images.generate({ model: 'gpt-image-2', ...request }), 3, intervalMs);
     const b64 = result?.data?.[0]?.b64_json;
     if (!b64) throw new Error('OpenAI returned no image data.');
     res.json({ ...result, imageUrl: `data:image/png;base64,${b64}` });
@@ -2129,7 +2132,7 @@ app.post('/api/edit-image', async (req, res) => {
       request.input_fidelity = input_fidelity.trim();
     }
     const intervalMs = priority_class === 'storybook' ? STORYBOOK_IMAGE_INTERVAL_MS : IMAGE_START_INTERVAL_MS;
-    const result = await runImageRequest(() => openaiImages.images.edit({ model, ...request }), 3, intervalMs);
+    const result = await runImageRequest(() => requireOpenAI(openaiImages).images.edit({ model, ...request }), 3, intervalMs);
     const b64 = result?.data?.[0]?.b64_json;
     if (!b64) throw new Error('OpenAI returned no edited image data.');
     res.json({ ...result, imageUrl: `data:image/png;base64,${b64}` });
@@ -2139,6 +2142,21 @@ app.post('/api/edit-image', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`🚀 Backend running securely on http://localhost:${PORT}`);
+const frontendDir = path.join(__dirname, '..', 'main');
+app.use(express.static(frontendDir));
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (req.path === '/api' || req.path.startsWith('/api/')) return next();
+  if (!(req.get('accept') || '').includes('text/html')) return next();
+  res.sendFile(path.join(frontendDir, 'index.html'));
 });
+
+if (typeof PhusionPassenger !== 'undefined') {
+  PhusionPassenger.configure({ autoInstall: false });
+  app.listen('passenger');
+  console.log('AtlasPlan running under Phusion Passenger');
+} else {
+  app.listen(PORT, () => {
+    console.log(`🚀 Backend running securely on http://localhost:${PORT}`);
+  });
+}

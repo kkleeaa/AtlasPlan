@@ -61,5 +61,15 @@
     return data ? JSON.parse(JSON.stringify(data)) : null;
   }
 
-  global.AtlasReliability = Object.freeze({ FALLBACK_DATA, fetchWithRetry, sanitizeTtsText, chunkTtsText, cloneFallbackModule });
+  function apiUrl(path) {
+    const suffix = path.startsWith("/") ? path : `/${path}`;
+    if (global.ATLAS_API_BASE_URL) return `${String(global.ATLAS_API_BASE_URL).replace(/\/$/, "")}${suffix}`;
+    const hostname = global.location?.hostname || "";
+    const isLocal = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "0.0.0.0" || hostname === "::1" || hostname === "[::1]" || global.location?.protocol === "file:";
+    if (!isLocal) return suffix;
+    const protocol = global.location?.protocol === "https:" ? "https:" : "http:";
+    return `${protocol}//${hostname || "localhost"}:5001${suffix}`;
+  }
+
+  global.AtlasReliability = Object.freeze({ FALLBACK_DATA, fetchWithRetry, sanitizeTtsText, chunkTtsText, cloneFallbackModule, apiUrl });
 })(window);
